@@ -1,0 +1,22 @@
+# 3 nós, cada um rotulado como uma zona de disponibilidade (Dia 0, recomendação 0.3.1).
+# Servidor único: o laboratório testa a aplicação e a plataforma, não a redundância do control plane.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: trabalho-final
+servers: 1
+agents: 2
+image: rancher/k3s:v1.37.4-k3s1
+ports:
+  - port: 8443:443
+    nodeFilters: ["server:0:direct"]
+options:
+  k3d:
+    wait: true
+    timeout: 300s
+    disableLoadbalancer: true
+  k3s:
+    nodeLabels:
+      - {label: topology.kubernetes.io/zone=zona-a, nodeFilters: ["server:0"]}
+      - {label: topology.kubernetes.io/zone=zona-b, nodeFilters: ["agent:0"]}
+      - {label: topology.kubernetes.io/zone=zona-c, nodeFilters: ["agent:1"]}

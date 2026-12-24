@@ -1,0 +1,125 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: guess-backend
+  namespace: guess-game
+spec:
+  selector: {app.kubernetes.io/instance: guess, app.kubernetes.io/component: backend}
+  ports:
+    - {name: http, port: 5000, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guess-backend
+  namespace: guess-game
+  labels: {app.kubernetes.io/part-of: guess-game, app.kubernetes.io/instance: guess, app.kubernetes.io/component: backend}
+spec:
+  # sem "replicas": quem decide é o HPA (2.5.2)
+  selector:
+    matchLabels: {app.kubernetes.io/instance: guess, app.kubernetes.io/component: backend}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: guess-game, app.kubernetes.io/instance: guess, app.kubernetes.io/component: backend}
+    spec:
+      serviceAccountName: guess-backend
+      automountServiceAccountToken: false
+      # preStop dá tempo de sair do balanceamento; o Flask ignora SIGTERM e é encerrado em seguida
+      terminationGracePeriodSeconds: 10
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/instance: guess, app.kubernetes.io/component: backend}
+          matchLabelKeys: [pod-template-hash]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: wait-db
+          image: postgres:16-alpine
+          # -U é obrigatório: o UID 10001 não tem nome no contêiner e o pg_isready falha sem ele
+          command: [sh, -c, 'until pg_isready -h guess-db -p 5432 -U guess_app; do sleep 2; done']
+          securityContext: &minimo
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 32Mi}
+      containers:
+        - name: backend
+          image: andreralmeida/guess-backend:1.0.0
+          securityContext: *minimo
+          env:
+            - {name: FLASK_DB_TYPE, value: postgres}
+            - {name: FLASK_DB_HOST, value: guess-db}
+            - {name: FLASK_DB_NAME, value: guess}
+            - {name: FLASK_DB_USER, value: guess_app}
+            - name: FLASK_DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: guess-db-app, key: password}}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+          ports:
+            - {name: http, containerPort: 5000}
+          lifecycle:
+            preStop:
+              sleep: {seconds: 5}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          # Exceção consciente à 1.3.4: o código abre uma conexão só e não reconecta. Até isso ser
+          # corrigido na aplicação, reiniciar o contêiner é o que restabelece o acesso ao banco.
+          livenessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - |
+                  import sys, urllib.request, urllib.error
+                  req = urllib.request.Request("http://127.0.0.1:5000/guess/__healthcheck__",
+                      data=b'{"guess": "x"}', headers={"Content-Type": "application/json"})
+                  try:
+                      urllib.request.urlopen(req, timeout=10)
+                  except urllib.error.HTTPError as e:
+                      sys.exit(1 if e.code >= 500 else 0)
+                  except Exception:
+                      pass
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 100m, memory: 192Mi}
+            limits: {memory: 192Mi}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: guess-backend
+  namespace: guess-game
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: guess-backend}
+  minReplicas: 3          # uma por zona
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 50}
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 60    # reduzido para o laboratório; o padrão é 300
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: guess-backend
+  namespace: guess-game
+spec:
+  maxUnavailable: 1       # (1.3.3)
+  selector:
+    matchLabels: {app.kubernetes.io/instance: guess, app.kubernetes.io/component: backend}

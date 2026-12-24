@@ -1,0 +1,9 @@
+# Classe para banco (1.2.1): espera o agendamento do pod e preserva o volume se o PVC for apagado.
+# O local-path não suporta expansão; em produção acrescente allowVolumeExpansion: true.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: banco-retain
+provisioner: rancher.io/local-path
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Retain

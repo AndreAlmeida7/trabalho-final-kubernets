@@ -1,0 +1,118 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: guess-frontend-nginx
+  namespace: guess-game
+data:
+  default.conf: |
+    server {
+        listen 8080;          # porta alta: dispensa root
+        location /api/ {
+            proxy_pass http://guess-backend:5000/;
+            proxy_connect_timeout 2s;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        }
+        location / {
+            root /usr/share/nginx/html;
+            try_files $uri /index.html;
+        }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: guess-frontend
+  namespace: guess-game
+spec:
+  type: ClusterIP         # o NodePort 30080 do trabalho anterior saiu; a entrada é o Gateway
+  selector: {app.kubernetes.io/instance: guess, app.kubernetes.io/component: frontend}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: guess-frontend
+  namespace: guess-game
+  labels: {app.kubernetes.io/part-of: guess-game, app.kubernetes.io/instance: guess, app.kubernetes.io/component: frontend}
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app.kubernetes.io/instance: guess, app.kubernetes.io/component: frontend}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: guess-game, app.kubernetes.io/instance: guess, app.kubernetes.io/component: frontend}
+    spec:
+      serviceAccountName: guess-frontend
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/instance: guess, app.kubernetes.io/component: frontend}
+          matchLabelKeys: [pod-template-hash]
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: nginx
+          image: andreralmeida/guess-frontend:1.0.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          # pula o entrypoint, que tenta editar arquivos em um sistema somente leitura
+          command: [nginx, -g, 'daemon off;']
+          ports:
+            - {name: http, containerPort: 8080}
+          lifecycle:
+            preStop:
+              sleep: {seconds: 5}
+          readinessProbe:
+            httpGet: {path: /, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 64Mi}
+          volumeMounts:
+            - {name: conf, mountPath: /etc/nginx/conf.d, readOnly: true}
+            - {name: tmp, mountPath: /var/cache/nginx}
+            - {name: tmp, mountPath: /run}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: conf
+          configMap: {name: guess-frontend-nginx}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: guess-frontend
+  namespace: guess-game
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/instance: guess, app.kubernetes.io/component: frontend}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: guess-frontend
+  namespace: guess-game
+spec:
+  parentRefs:
+    - {name: publico, namespace: plataforma, sectionName: https}
+  hostnames: [guess.localtest.me]     # resolve para 127.0.0.1
+  rules:
+    - backendRefs:
+        - {name: guess-frontend, port: 80}

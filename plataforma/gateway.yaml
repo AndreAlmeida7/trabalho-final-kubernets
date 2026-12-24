@@ -1,0 +1,35 @@
+# Ponto de entrada, da equipe de plataforma (0.1.4). A aplicação só anexa a sua rota.
+# O Secret "tls-publico" é gerado por scripts/criar.sh (certificado autoassinado).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: plataforma
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: traefik
+spec:
+  controllerName: traefik.io/gateway-controller
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: publico
+  namespace: plataforma
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: https
+      protocol: HTTPS
+      port: 8443            # entrypoint "websecure" do Traefik; o Service publica na 443
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: tls-publico
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              acesso-gateway: "true"

@@ -1,0 +1,96 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: guess-db-init
+  namespace: guess-game
+data:
+  # Roda só na criação do volume. O backend usa um usuário comum, dono de nada (0.4.2):
+  # lê e insere em "game". CREATE no schema é exigido pelo CREATE TABLE IF NOT EXISTS do código.
+  01-schema.sh: |
+    set -eu
+    psql -v ON_ERROR_STOP=1 -v senha="$APP_PASSWORD" -U "$POSTGRES_USER" -d "$POSTGRES_DB" <<'SQL'
+    CREATE TABLE game (game_id TEXT PRIMARY KEY, password TEXT, attempts INTEGER);
+    INSERT INTO game VALUES ('__healthcheck__', 'aGVhbHRoY2hlY2s=', 0);
+    CREATE ROLE guess_app LOGIN PASSWORD :'senha' NOSUPERUSER NOCREATEDB NOCREATEROLE;
+    GRANT USAGE, CREATE ON SCHEMA public TO guess_app;
+    GRANT SELECT, INSERT ON game TO guess_app;
+    SQL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: guess-db
+  namespace: guess-game
+spec:
+  clusterIP: None
+  selector: {app.kubernetes.io/instance: guess, app.kubernetes.io/component: database}
+  ports:
+    - {name: postgres, port: 5432, targetPort: postgres}
+---
+# Uma instância: a versão de produção usa CloudNativePG com três (0.2.2). Ver "Limites" no README.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: guess-db
+  namespace: guess-game
+  labels: {app.kubernetes.io/part-of: guess-game, app.kubernetes.io/instance: guess, app.kubernetes.io/component: database}
+spec:
+  serviceName: guess-db
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/instance: guess, app.kubernetes.io/component: database}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/part-of: guess-game, app.kubernetes.io/instance: guess, app.kubernetes.io/component: database}
+    spec:
+      serviceAccountName: guess-db
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70          # usuário "postgres" da imagem alpine
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_DB
+              value: guess
+            - name: POSTGRES_USER
+              value: postgres
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: guess-db-admin, key: password}}
+            - name: APP_PASSWORD
+              valueFrom: {secretKeyRef: {name: guess-db-app, key: password}}
+          ports:
+            - {name: postgres, containerPort: 5432}
+          readinessProbe:
+            exec: {command: [sh, -c, 'pg_isready -h 127.0.0.1 -U "$POSTGRES_USER"']}
+            periodSeconds: 5
+          livenessProbe:
+            exec: {command: [sh, -c, 'pg_isready -h 127.0.0.1 -U "$POSTGRES_USER"']}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+            - {name: init, mountPath: /docker-entrypoint-initdb.d, readOnly: true}
+      volumes:
+        - name: init
+          configMap: {name: guess-db-init}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        storageClassName: banco-retain
+        accessModes: [ReadWriteOnce]    # o local-path não é CSI; com CSI, usar ReadWriteOncePod (1.2.4)
+        resources: {requests: {storage: 1Gi}}

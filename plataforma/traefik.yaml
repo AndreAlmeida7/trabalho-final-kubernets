@@ -1,0 +1,22 @@
+# O Traefik já vem no k3s. Aqui só ligamos o provedor de Gateway API e desligamos o de Ingress.
+# Na proposta o controlador é o Envoy Gateway; o HTTPRoute da aplicação é o mesmo nos dois.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    providers:
+      kubernetesGateway:
+        enabled: true
+      kubernetesIngress:
+        enabled: false
+      kubernetesCRD:
+        enabled: false
+    gateway:
+      enabled: false
+    gatewayClass:
+      enabled: false
+    nodeSelector:
+      node-role.kubernetes.io/control-plane: "true"

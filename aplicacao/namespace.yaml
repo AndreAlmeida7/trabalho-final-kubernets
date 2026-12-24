@@ -1,0 +1,35 @@
+# Pod Security no nível mais alto (1.4.1) e consumo limitado (1.6.2)
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: guess-game
+  labels:
+    app.kubernetes.io/part-of: guess-game
+    acesso-gateway: "true"
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: limite-do-time
+  namespace: guess-game
+spec:
+  hard:
+    requests.cpu: "2"
+    requests.memory: 2Gi
+    limits.memory: 4Gi
+    pods: "25"
+---
+# valores para quem não declarar; sem isso a quota rejeitaria o pod
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: padrao
+  namespace: guess-game
+spec:
+  limits:
+    - type: Container
+      defaultRequest: {cpu: 25m, memory: 32Mi}
+      default: {memory: 128Mi}
